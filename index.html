@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GBS QR-Market 2026</title>
+    <!-- Самый стабильный движок для QR -->
+    <script src="https://cdn.jsdelivr.net"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #1a1a1a; color: white; margin: 0; display: flex; justify-content: center; }
+        .screen { display: none; width: 100%; max-width: 450px; background: #ffffff; color: #333; min-height: 100vh; padding: 20px; box-sizing: border-box; }
+        .active { display: flex; flex-direction: column; }
+        
+        .v-container { width: 100%; height: 280px; background: #000; border-radius: 15px; overflow: hidden; position: relative; border: 4px solid #007bff; }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        
+        /* Линия сканера */
+        .scan-line { position: absolute; top: 0; left: 0; width: 100%; height: 2px; background: red; box-shadow: 0 0 10px red; animation: move 2s infinite linear; pointer-events: none; }
+        @keyframes move { 0% { top: 10%; } 50% { top: 90%; } 100% { top: 10%; } }
+
+        h1 { text-align: center; color: #007bff; margin-top: 0; }
+        .btn { width: 100%; padding: 18px; margin: 8px 0; border: none; border-radius: 10px; font-size: 16px; cursor: pointer; font-weight: bold; }
+        .btn-blue { background: #007bff; color: white; }
+        .btn-green { background: #28a745; color: white; }
+        .btn-gray { background: #95a5a6; color: white; }
+
+        input { width: 100%; padding: 15px; margin: 8px 0; border: 2px solid #ddd; border-radius: 8px; font-size: 18px; box-sizing: border-box; }
+        .status { text-align: center; font-size: 15px; font-weight: bold; color: #007bff; min-height: 25px; margin: 5px 0; }
+        
+        .receipt { background: #f8f9fa; border: 1px dashed #ccc; padding: 15px; height: 150px; overflow-y: auto; font-family: monospace; font-size: 16px; }
+        .total-box { font-size: 30px; text-align: right; margin: 10px 0; font-weight: bold; color: #d63031; }
+    </style>
+</head>
+<body>
+
+    <div id="scr-menu" class="screen active">
+        <h1>🛒 GBS MARKET 2026</h1>
+        <button class="btn btn-blue" onclick="nav('scr-add')">1. ДОБАВИТЬ ТОВАР (QR)</button>
+        <button class="btn btn-green" onclick="nav('scr-cash')">2. НАЧАТЬ ПРОБИВАТЬ</button>
+        <p style="text-align:center; font-size:12px; color:gray;">(База сохраняется в браузере)</p>
+    </div>
+
+    <div id="scr-add" class="screen">
+        <h1>НОВЫЙ ТОВАР</h1>
+        <div class="v-container">
+            <video id="v-add" playsinline></video>
+            <div class="scan-line"></div>
+        </div>
+        <div id="st-add" class="status">Наведите на любой QR-код</div>
+        
+        <input type="text" id="add-code" placeholder="QR-код (считается сам)" readonly>
+        <input type="text" id="add-name" placeholder="Название товара">
+        <input type="number" id="add-price" placeholder="Цена (руб)">
+        
+        <button class="btn btn-green" onclick="saveProduct()">СОХРАНИТЬ В БАЗУ</button>
+        <button class="btn btn-gray" onclick="stopAndNav('scr-menu')">НАЗАД</button>
+    </div>
+
+    <div id="scr-cash" class="screen">
+        <h1>КАССА</h1>
+        <div class="v-container">
+            <video id="v-cash" playsinline></video>
+            <div class="scan-line"></div>
+        </div>
+        <div id="st-cash" class="status">Готов к работе</div>
+        
+        <div class="receipt" id="receipt-list">Чек пуст</div>
+        <div class="total-box" id="total-val">0 ₽</div>
+        
+        <button class="btn btn-gray" onclick="stopAndNav('scr-menu')">ВЫХОД</button>
+    </div>
+
+    <canvas id="hidden-canvas" style="display:none;"></canvas>
+
+    <script>
+        // Загрузка базы из памяти браузера при старте
+        let db = JSON.parse(localStorage.getItem('kassa_db')) || {}; 
+        let cart = [];
+        let videoStream = null;
+        let animationId = null;
+
+        function nav(id) {
+            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+            document.getElementById(id).classList.add('active');
+            if (id === 'scr-add') startScan('v-add', onScanAdd);
+            if (id === 'scr-cash') { cart = []; updateUI(); startScan('v-cash', onScanCash); }
+        }
+
+        async function startScan(videoId, callback) {
+            const video = document.getElementById(videoId);
+            const canvas = document.getElementById('hidden-canvas');
+            const ctx = canvas.getContext('2d');
+
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: "environment", focusMode: "continuous" } 
+                });
+                video.srcObject = videoStream;
+                video.play();
+
+                const loop = () => {
+                    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                        
+                        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                        const result = jsQR(imageData.data, imageData.width, imageData.height);
+
+                        if (result) {
+                            callback(result.data);
+                            if(navigator.vibrate) navigator.vibrate(100);
+                            // Пауза перед следующим считыванием
+                            setTimeout(() => { if(videoStream) animationId = requestAnimationFrame(loop); }, 2000);
+                            return;
+                        }
+                    }
+                    animationId = requestAnimationFrame(loop);
+                };
+                animationId = requestAnimationFrame(loop);
+            } catch (err) {
+                alert("Ошибка камеры: " + err);
+            }
+        }
+
+        function stopAndNav(id) {
+            if (videoStream) videoStream.getTracks().forEach(t => t.stop());
+            if (animationId) cancelAnimationFrame(animationId);
+            videoStream = null;
+            nav(id);
+        }
+
+        function onScanAdd(data) {
+            document.getElementById('add-code').value = data;
+            document.getElementById('st-add').innerText = "✅ QR СЧИТАН!";
+            document.getElementById('st-add').style.color = "green";
+        }
+
+        function onScanCash(data) {
+            if (db[data]) {
+                cart.push(db[data]);
+                updateUI();
+                document.getElementById('st-cash').innerText = "✅ Добавлено: " + db[data].name;
+                document.getElementById('st-cash').style.color = "green";
+            } else {
+                document.getElementById('st-cash').innerText = "❌ Товар не найден в базе";
+                document.getElementById('st-cash').style.color = "red";
+            }
+        }
+
+        function saveProduct() {
+            const c = document.getElementById('add-code').value;
+            const n = document.getElementById('add-name').value;
+            const p = document.getElementById('add-price').value;
+            if (c && n && p) {
+                db[c] = { name: n, price: parseFloat(p) };
+                localStorage.setItem('kassa_db', JSON.stringify(db)); // Сохранение в вечную память
+                alert("Товар '" + n + "' сохранен!");
+                stopAndNav('scr-menu');
+            } else {
+                alert("Сначала считайте QR и введите название/цену!");
+            }
+        }
+
+        function updateUI() {
+            const list = document.getElementById('receipt-list');
+            const totalD = document.getElementById('total-val');
+            let total = cart.reduce((s, i) => s + i.price, 0);
+            list.innerHTML = cart.length ? cart.map(i => `<div>• ${i.name} - ${i.price}₽</div>`).join('') : "Чек пуст";
+            totalD.innerText = total + " ₽";
+        }
+    </script>
+</body>
+</html>
